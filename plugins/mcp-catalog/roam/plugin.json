@@ -1,0 +1,8 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "roam",
+  "version": "1.0.2",
+  "description": "Search Roam virtual office meetings, transcripts, and chats.",
+  "homepage": "https://developer.ro.am/docs/integrations/mcp",
+  "license": "MIT"
+}
