@@ -8,6 +8,7 @@ const MCP_CATALOG_QA_INTEGRATION_NAMES = new Set([
   "guru",
   "intercom",
   "ramp",
+  "roam",
   "semrush",
   "typeform",
   "upwork",

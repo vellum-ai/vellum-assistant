@@ -1570,6 +1570,30 @@
         "logo": "wix-mcp.png",
         "category": "commerce"
       }
+    },
+    {
+      "name": "roam",
+      "source": {
+        "source": "local",
+        "path": "plugins/mcp-catalog/roam",
+        "version": "1.0.2"
+      },
+      "description": "Search Roam virtual office meetings, transcripts, and chats.",
+      "homepage": "https://developer.ro.am/docs/integrations/mcp",
+      "license": "MIT",
+      "integration": {
+        "kind": "mcp",
+        "displayName": "Roam Virtual Office",
+        "documentationUrl": "https://developer.ro.am/docs/integrations/mcp",
+        "verifiedAt": "2026-12-14",
+        "verification": "documentation-only",
+        "setup": {
+          "mode": "oauth",
+          "instructions": "Sign in with your Roam account. By default, a Roam admin approves each new connection before its tools work."
+        },
+        "logo": "roam-mcp.png",
+        "category": "meetings"
+      }
     }
   ]
 }
