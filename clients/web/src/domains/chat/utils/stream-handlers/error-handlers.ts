@@ -1,3 +1,4 @@
+import { localizeConversationError } from "@/domains/chat/utils/conversation-error-copy";
 import { shouldSuppressGenericChatErrorNotice } from "@/domains/chat/utils/error-classification";
 import { ERROR_MESSAGES } from "@/domains/chat/utils/chat";
 import type { StreamHandlerContext } from "@/domains/chat/utils/stream-handlers/types";
@@ -94,7 +95,7 @@ export function handleConversationErrorEvent(
   ctx.endTurn({ conversationId: convId, reason: "error" });
 
   ctx.setError({
-    message: event.userMessage,
+    message: localizeConversationError(event.errorCategory, event.userMessage),
     code: event.code,
     errorCategory: event.errorCategory,
   });
@@ -109,7 +110,7 @@ export function handleConversationNoticeEvent(
   ctx: StreamHandlerContext,
 ): void {
   ctx.setNotice({
-    message: event.userMessage,
+    message: localizeConversationError(event.errorCategory, event.userMessage),
     code: event.code,
     errorCategory: event.errorCategory,
   });

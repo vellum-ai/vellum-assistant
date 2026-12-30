@@ -1,8 +1,13 @@
 import type {
+  ConversationContentBlock,
   ConversationMessage,
   ConversationMessageSurface,
 } from "@vellumai/assistant-api";
 import { readAssistantTextVisibility } from "@/domains/chat/utils/assistant-text-visibility";
+import {
+  conversationErrorCopy,
+  localizeStoredConversationError,
+} from "@/domains/chat/utils/conversation-error-copy";
 import { runtimeAttachmentsToDisplay } from "@/domains/chat/utils/attachment-mapping";
 import { parseAttachmentSummariesFromContent } from "@/domains/chat/utils/parse-attachment-summaries";
 import type {
@@ -110,6 +115,27 @@ function cleanTextSegments(rawSegments: string[] | undefined): {
 }
 
 /**
+ * A persisted provider-error row stores the daemon's English sentence because
+ * that row is replayed into the model context. When the category has a fixed
+ * translation, show that copy instead of the stored English.
+ */
+function localizeProviderErrorBlocks(
+  blocks: ConversationContentBlock[] | undefined,
+  errorCopy: string | undefined,
+): ConversationContentBlock[] | undefined {
+  if (!errorCopy || !blocks) {
+    return blocks;
+  }
+  const textCount = blocks.filter((block) => block.type === "text").length;
+  if (textCount !== 1) {
+    return blocks;
+  }
+  return blocks.map((block) =>
+    block.type === "text" ? { ...block, text: errorCopy } : block,
+  );
+}
+
+/**
  * Map a `ConversationMessage` to a `DisplayMessage`.
  *
  * This is the single `ConversationMessage → DisplayMessage` boundary: every
@@ -125,10 +151,21 @@ function cleanTextSegments(rawSegments: string[] | undefined): {
 export function mapRuntimeToDisplayMessage(
   m: ConversationMessage,
 ): DisplayMessage {
-  const { segments: normalizedSegments, attachments: parsedAttachments } =
+  const { segments: cleanedSegments, attachments: parsedAttachments } =
     cleanTextSegments(
       m.textSegments && m.textSegments.length > 0 ? m.textSegments : undefined,
     );
+  const errorCopy =
+    cleanedSegments?.length === 1
+      ? localizeStoredConversationError(
+          m.providerError?.category,
+          cleanedSegments[0] ?? "",
+        )
+      : conversationErrorCopy(m.providerError?.category);
+  const normalizedSegments =
+    errorCopy && cleanedSegments?.length === 1
+      ? [errorCopy]
+      : cleanedSegments;
 
   const structuredAttachments =
     m.attachments && m.attachments.length > 0
@@ -136,7 +173,10 @@ export function mapRuntimeToDisplayMessage(
       : undefined;
 
   const normalizedContentOrder = normalizeContentOrder(m.contentOrder);
-  const contentBlocks = normalizeContentBlocks(m);
+  const contentBlocks = localizeProviderErrorBlocks(
+    normalizeContentBlocks(m),
+    errorCopy,
+  );
 
   const toolCalls =
     m.toolCalls && m.toolCalls.length > 0
