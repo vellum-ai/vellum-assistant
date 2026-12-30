@@ -115,7 +115,8 @@ describe("handleConversationErrorEvent", () => {
       ctx,
     );
     expect(ctx.setError).toHaveBeenCalledWith({
-      message: "Daily credit limit reached",
+      message:
+        "You've hit your daily credit limit. Raise the limit in Billing settings to keep going today.",
       code: "PROVIDER_BILLING",
       errorCategory: "daily_limit_reached",
     });
@@ -164,7 +165,8 @@ describe("handleConversationNoticeEvent", () => {
     );
 
     expect(ctx.setNotice).toHaveBeenCalledWith({
-      message: "You've run out of credits.",
+      message:
+        "You're out of credits. Add credits in Settings → Billing to continue.",
       code: "PROVIDER_BILLING",
       errorCategory: "credits_exhausted",
     });
