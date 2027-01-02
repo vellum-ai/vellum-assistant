@@ -15,6 +15,11 @@ concurrency:
   group: pr-docs-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# These jobs drive no browser. Skipping the download keeps the workspace's
+# Playwright install script from failing on runner images it does not support.
+env:
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
 # Independent jobs run in parallel, same structure as pr-web.yaml.
 jobs:
   lint:
