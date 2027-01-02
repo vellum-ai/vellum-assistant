@@ -104,7 +104,17 @@ describe("docs proxy page_view logging", () => {
     expect(pageViewLogs()).toHaveLength(0);
   });
 
-  test("bot user agents are not logged", () => {
+  test("account referrers are not logged", () => {
+    proxy(
+      request("https://www.vellum.ai/docs", {
+        referrer: "https://www.vellum.ai/account/password/reset/key/abc-token",
+      }),
+    );
+
+    expect(pageViewLogs()[0]?.referrer).toBe("");
+  });
+
+  test("bot requests are logged and flagged", () => {
     proxy(
       request("https://www.vellum.ai/docs", {
         userAgent:
@@ -112,7 +122,10 @@ describe("docs proxy page_view logging", () => {
       }),
     );
 
-    expect(pageViewLogs()).toHaveLength(0);
+    expect(pageViewLogs()[0]).toMatchObject({
+      is_bot: true,
+      user_agent: expect.stringContaining("Googlebot"),
+    } as object);
   });
 
   test.each([["HEAD"], ["POST"], ["OPTIONS"]])(
@@ -150,7 +163,7 @@ describe("docs proxy cookies", () => {
     expect(setCookies(response)).toEqual([]);
   });
 
-  test.each(["vellum_vid", "vellum_utm", "_fbp", "_ga_ABC123", "_twpid"])(
+  test.each(["vellum_vid", "vellum_utm", "_fbp", "_ga_ABC123", "_gcl_aw", "_twpid"])(
     "expires a stored %s cookie on both scopes",
     (name) => {
       const cookies = setCookies(

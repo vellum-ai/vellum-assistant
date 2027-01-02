@@ -26,7 +26,7 @@ function isVellumDomain(host: string): boolean {
  * vellum-assistant-platform keeps the same list for the website.
  */
 const TRACKING_COOKIE_PATTERN =
-  /^(?:vellum_vid|vellum_utm|vellum_utm_sync|vellum_onboarding_campaign|vellum_download_id|referral_code|_fbp|_fbc|_ga|_ga_[A-Z0-9]+|_gid|_gcl_au|_twpid|_twsid|signals-sdk-user-id|signals-sdk-session-id)$/;
+  /^(?:vellum_vid|vellum_utm|vellum_utm_sync|vellum_onboarding_campaign|vellum_download_id|referral_code|_fbp|_fbc|_ga|_ga_[A-Z0-9]+|_gid|_gat\w*|_gac_\w+|_gcl_\w+|_twpid|_twsid|_twclid|_uet\w+|_ttp|_tt_\w+|li_fat_id|li_giant|ln_or|signals-sdk-user-id|signals-sdk-session-id)$/;
 
 const UTM_PARAMS = [
   "utm_source",
@@ -315,16 +315,24 @@ function isPrefetch(request: NextRequest): boolean {
   return secPurpose.includes("prefetch") || purpose.includes("prefetch");
 }
 
-/** The referring page without its query string or fragment. */
+/**
+ * The referring page without its query string or fragment, which can hold
+ * identifiers. Vellum account pages are blank: a password-reset path holds a
+ * token.
+ */
 function sanitizedReferrer(request: NextRequest): string {
-  return (request.headers.get("referer") || "").split(/[?#]/)[0] ?? "";
+  const referrer =
+    (request.headers.get("referer") ?? "").split(/[?#]/, 1)[0] ?? "";
+  return /^https?:\/\/[^/]+\/+account(?:\/|$)/i.test(referrer) ? "" : referrer;
 }
 
 function emitPageViewLog(
   request: NextRequest,
+  userAgent: string,
   pathname: string,
   attribution: EntryAttribution | null,
 ): void {
+  const isBot = isbot(userAgent);
   const entry: Record<string, string | boolean> = {
     source: "marketing",
     event: "page_view",
@@ -332,9 +340,13 @@ function emitPageViewLog(
     path: pathname,
     referrer: sanitizedReferrer(request),
     timestamp: new Date().toISOString(),
-    // Bots return before this point. dbt counts only rows with this field.
-    is_bot: false,
+    is_bot: isBot,
   };
+  if (isBot) {
+    // dbt names agents from these. Browser rows omit them.
+    entry.user_agent = userAgent;
+    entry.accept = request.headers.get("accept") || "";
+  }
   if (attribution) {
     for (const key of UTM_PARAMS) {
       if (attribution.payload[key]) {
@@ -435,10 +447,14 @@ export function proxy(request: NextRequest) {
   if (
     request.method === "GET" &&
     isPagePath(pathname) &&
-    !isbot(userAgent) &&
     !isPrefetch(request)
   ) {
-    emitPageViewLog(request, pathname, resolveEntryAttribution(request));
+    emitPageViewLog(
+      request,
+      userAgent,
+      pathname,
+      resolveEntryAttribution(request),
+    );
   }
   return response;
 }

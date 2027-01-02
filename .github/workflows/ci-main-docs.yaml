@@ -18,6 +18,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# These jobs drive no browser. Skipping the download keeps the workspace's
+# Playwright install script from failing on runner images it does not support.
+env:
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
 # Independent jobs run in parallel, same structure as PR workflow.
 jobs:
   lint:
