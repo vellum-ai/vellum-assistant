@@ -2,11 +2,10 @@ import { isbot } from "isbot";
 import { NextRequest, NextResponse } from "next/server";
 
 /**
- * Attribution-only port of the platform marketing proxy
- * (vellum-assistant-platform `web/src/proxy.ts`): page_view logging, the
- * `vellum_vid` visitor cookie, and UTM/click-ID capture. The page_view JSON
- * contract is parsed downstream (BigQuery log sink + dbt
- * `stg_marketing_events__page_views`); field names must not change.
+ * Counterpart of the platform marketing proxy (vellum-assistant-platform
+ * `web/src/proxy.ts`) for /docs: page_view logging without any visitor
+ * identifier. The page_view JSON contract is parsed downstream (BigQuery log
+ * sink + dbt `stg_marketing_events__requests`); field names must not change.
  *
  * NEXT.JS MIDDLEWARE WORKAROUND: `request.nextUrl.hostname` returns the server
  * bind address (0.0.0.0) behind a reverse proxy (GKE L7 load balancer), not the
@@ -21,8 +20,13 @@ function isVellumDomain(host: string): boolean {
   return host === APEX_DOMAIN || host.endsWith(`.${APEX_DOMAIN}`);
 }
 
-const VID_COOKIE_NAME = "vellum_vid";
-const VID_MAX_AGE = 90 * 24 * 60 * 60; // 90 days, same as the platform proxy
+/**
+ * Identifiers that browsers may still hold for vellum.ai. The site sets and
+ * reads none of them. `web/src/lib/marketing/expire-tracking-cookies.ts` in
+ * vellum-assistant-platform keeps the same list for the website.
+ */
+const TRACKING_COOKIE_PATTERN =
+  /^(?:vellum_vid|vellum_utm|vellum_utm_sync|vellum_onboarding_campaign|vellum_download_id|referral_code|_fbp|_fbc|_ga|_ga_[A-Z0-9]+|_gid|_gcl_au|_twpid|_twsid|signals-sdk-user-id|signals-sdk-session-id)$/;
 
 const UTM_PARAMS = [
   "utm_source",
@@ -66,11 +70,7 @@ function buildUTMPayload(request: NextRequest): Record<string, string> | null {
     }
   }
 
-  return {
-    ...utmValues,
-    landing_page: request.nextUrl.pathname,
-    referrer: request.headers.get("referer") || "",
-  };
+  return utmValues;
 }
 
 /**
@@ -90,45 +90,17 @@ const PAID_CLICK_IDS: ReadonlyArray<{
   { params: ["ttclid"], source: "tiktok", medium: "paid_social" },
 ];
 
-const CLICK_ID_PARAMS: readonly string[] = PAID_CLICK_IDS.flatMap(
-  (rule) => rule.params,
-);
-
-// Mirrors the platform's cap (_CLICK_ID_FIELD_MAX_LENGTHS in Django's
-// marketing_attribution middleware).
-const CLICK_ID_MAX_LENGTH = 512;
-
-const LOGGED_ATTRIBUTION_KEYS: readonly string[] = [
-  ...UTM_PARAMS,
-  ...CLICK_ID_PARAMS,
-];
-
-/** Raw click ID params present in the URL, for log persistence. */
-function pickClickIds(request: NextRequest): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const param of CLICK_ID_PARAMS) {
-    const value = request.nextUrl.searchParams.get(param);
-    if (value) {
-      out[param] = value.slice(0, CLICK_ID_MAX_LENGTH);
-    }
-  }
-  return out;
-}
-
 function inferUTMFromClickIds(
   request: NextRequest,
 ): Record<string, string> | null {
   const searchParams = request.nextUrl.searchParams;
   for (const rule of PAID_CLICK_IDS) {
     for (const param of rule.params) {
-      // Nonempty only, matching pickClickIds: a bare `?gclid=` must not
-      // produce a paid row with no supporting click ID in the payload.
+      // Nonempty only: a bare `?gclid=` is not evidence of a paid click.
       if (searchParams.get(param)) {
         return {
           utm_source: rule.source,
           utm_medium: rule.medium,
-          landing_page: request.nextUrl.pathname,
-          referrer: request.headers.get("referer") || "",
         };
       }
     }
@@ -305,8 +277,6 @@ function inferUTMFromReferrer(
   return {
     utm_source: source,
     utm_medium: medium!,
-    landing_page: request.nextUrl.pathname,
-    referrer,
   };
 }
 
@@ -345,22 +315,28 @@ function isPrefetch(request: NextRequest): boolean {
   return secPurpose.includes("prefetch") || purpose.includes("prefetch");
 }
 
+/** The referring page without its query string or fragment. */
+function sanitizedReferrer(request: NextRequest): string {
+  return (request.headers.get("referer") || "").split(/[?#]/)[0] ?? "";
+}
+
 function emitPageViewLog(
   request: NextRequest,
-  vid: string,
   pathname: string,
   attribution: EntryAttribution | null,
 ): void {
-  const entry: Record<string, string> = {
+  const entry: Record<string, string | boolean> = {
     source: "marketing",
     event: "page_view",
-    vid,
+    vid: "",
     path: pathname,
-    referrer: request.headers.get("referer") || "",
+    referrer: sanitizedReferrer(request),
     timestamp: new Date().toISOString(),
+    // Bots return before this point. dbt counts only rows with this field.
+    is_bot: false,
   };
   if (attribution) {
-    for (const key of LOGGED_ATTRIBUTION_KEYS) {
+    for (const key of UTM_PARAMS) {
       if (attribution.payload[key]) {
         entry[key] = attribution.payload[key];
       }
@@ -370,26 +346,25 @@ function emitPageViewLog(
   console.info(JSON.stringify(entry));
 }
 
-function resolveVisitorId(request: NextRequest): string {
-  return request.cookies.get(VID_COOKIE_NAME)?.value ?? crypto.randomUUID();
-}
-
-function setVisitorIdCookie(
+/** Expire every tracking cookie the browser sent, on both possible scopes. */
+function expireTrackingCookies(
   request: NextRequest,
   host: string,
   response: Response,
-  vid: string,
 ): void {
-  if (request.cookies.get(VID_COOKIE_NAME)?.value) {
-    return;
+  for (const { name } of request.cookies.getAll()) {
+    if (!TRACKING_COOKIE_PATTERN.test(name)) {
+      continue;
+    }
+    const expired = `${name}=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
+    response.headers.append("Set-Cookie", expired);
+    if (isVellumDomain(host)) {
+      response.headers.append(
+        "Set-Cookie",
+        `${expired}; Domain=${VELLUM_COOKIE_DOMAIN}`,
+      );
+    }
   }
-
-  const secure = request.nextUrl.protocol === "https:";
-  const domain = isVellumDomain(host) ? `; Domain=${VELLUM_COOKIE_DOMAIN}` : "";
-  response.headers.append(
-    "Set-Cookie",
-    `${VID_COOKIE_NAME}=${vid}; Path=/; Max-Age=${VID_MAX_AGE}; SameSite=Lax; HttpOnly${secure ? "; Secure" : ""}${domain}`,
-  );
 }
 
 type EntryAttribution = {
@@ -408,27 +383,15 @@ function resolveEntryAttribution(
   request: NextRequest,
 ): EntryAttribution | null {
   const explicit = buildUTMPayload(request);
-  // Click IDs ride along on the payload regardless of how source/medium
-  // resolve, so the warehouse can attribute paid entries. They can only be
-  // present in the first two branches; any nonempty click ID in the URL makes
-  // inferUTMFromClickIds match.
-  const clickIds = pickClickIds(request);
-
   if (explicit?.utm_source) {
     // Explicit source always wins (last-touch for paid campaigns)
-    return {
-      payload: { ...explicit, ...clickIds },
-      resolution: "explicit",
-    };
+    return { payload: explicit, resolution: "explicit" };
   }
 
   const clickIdPayload = inferUTMFromClickIds(request);
   if (clickIdPayload) {
     return {
-      payload: {
-        ...(explicit ? { ...clickIdPayload, ...explicit } : clickIdPayload),
-        ...clickIds,
-      },
+      payload: explicit ? { ...clickIdPayload, ...explicit } : clickIdPayload,
       resolution: "click_id",
     };
   }
@@ -466,8 +429,7 @@ export function proxy(request: NextRequest) {
   }
 
   const response = NextResponse.next();
-  const vid = resolveVisitorId(request);
-  setVisitorIdCookie(request, host, response, vid);
+  expireTrackingCookies(request, host, response);
 
   const userAgent = request.headers.get("user-agent") || "";
   if (
@@ -476,7 +438,7 @@ export function proxy(request: NextRequest) {
     !isbot(userAgent) &&
     !isPrefetch(request)
   ) {
-    emitPageViewLog(request, vid, pathname, resolveEntryAttribution(request));
+    emitPageViewLog(request, pathname, resolveEntryAttribution(request));
   }
   return response;
 }

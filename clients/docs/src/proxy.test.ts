@@ -4,8 +4,6 @@ import { NextRequest } from "next/server";
 
 import { config, proxy } from "@/proxy";
 
-const VID_COOKIE_NAME = "vellum_vid";
-
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 
@@ -63,11 +61,9 @@ function request(
   return req;
 }
 
-function vidSetCookie(response: Response): string | undefined {
+function setCookies(response: Response): string[] {
   const headers = response.headers as Headers & { getSetCookie(): string[] };
-  return headers
-    .getSetCookie()
-    .find((cookie) => cookie.startsWith(`${VID_COOKIE_NAME}=`));
+  return headers.getSetCookie();
 }
 
 function pageViewLogs(): Array<Record<string, string>> {
@@ -77,12 +73,12 @@ function pageViewLogs(): Array<Record<string, string>> {
 }
 
 describe("docs proxy page_view logging", () => {
-  test("hitting /docs emits exactly one page_view line with a vid", () => {
+  test("hitting /docs emits exactly one page_view line without a visitor ID", () => {
     proxy(request("https://www.vellum.ai/docs"));
 
     const logs = pageViewLogs();
     expect(logs).toHaveLength(1);
-    expect(logs[0]?.vid).toMatch(/^[0-9a-f-]{36}$/);
+    expect(logs[0]?.vid).toBe("");
     expect(logs[0]?.path).toBe("/docs");
   });
 
@@ -143,63 +139,50 @@ describe("docs proxy prefetch filtering", () => {
 
     expect(pageViewLogs()).toHaveLength(0);
   });
-
-  test("prefetch requests still mint the vid cookie", () => {
-    const response = proxy(
-      request("https://www.vellum.ai/docs", {
-        headers: { "Next-Router-Segment-Prefetch": "/_tree" },
-      }),
-    );
-
-    expect(vidSetCookie(response)).toBeDefined();
-  });
 });
 
-describe("docs proxy visitor cookie", () => {
-  test("mints a vid cookie when absent and logs the same vid", () => {
-    const response = proxy(request("https://www.vellum.ai/docs"));
-
-    const cookie = vidSetCookie(response);
-    expect(cookie).toBeDefined();
-    if (!cookie) {
-      throw new Error("Expected vellum_vid cookie");
-    }
-    expect(cookie).toContain("Max-Age=7776000"); // 90 days
-    expect(cookie).toContain("HttpOnly");
-    expect(cookie).toContain("SameSite=Lax");
-    expect(cookie).toContain("Secure");
-
-    const mintedVid = cookie.split(";")[0]?.split("=")[1];
-    expect(pageViewLogs()[0]?.vid).toBe(mintedVid ?? "");
-  });
-
-  test("reuses an existing vid cookie without re-setting it", () => {
-    const existingVid = "11111111-2222-3333-4444-555555555555";
+describe("docs proxy cookies", () => {
+  test("sets no cookie", () => {
     const response = proxy(
-      request("https://www.vellum.ai/docs", {
-        cookie: `${VID_COOKIE_NAME}=${existingVid}`,
-      }),
+      request("https://www.vellum.ai/docs?utm_source=x&gclid=abc123"),
     );
 
-    expect(vidSetCookie(response)).toBeUndefined();
-    expect(pageViewLogs()[0]?.vid).toBe(existingVid);
+    expect(setCookies(response)).toEqual([]);
   });
 
-  test("cookie is Domain=.vellum.ai when Host is www.vellum.ai", () => {
-    const response = proxy(request("https://www.vellum.ai/docs"));
+  test.each(["vellum_vid", "vellum_utm", "_fbp", "_ga_ABC123", "_twpid"])(
+    "expires a stored %s cookie on both scopes",
+    (name) => {
+      const cookies = setCookies(
+        proxy(
+          request("https://www.vellum.ai/docs", { cookie: `${name}=value` }),
+        ),
+      );
 
-    expect(vidSetCookie(response)).toContain("Domain=.vellum.ai");
-  });
+      expect(cookies).toHaveLength(2);
+      for (const cookie of cookies) {
+        expect(cookie).toStartWith(`${name}=;`);
+        expect(cookie).toContain("Max-Age=0");
+      }
+      expect(cookies[0]).not.toContain("Domain=");
+      expect(cookies[1]).toContain("Domain=.vellum.ai");
+    },
+  );
 
-  test("cookie is host-only (no Domain) on localhost dev", () => {
+  test("leaves other cookies alone", () => {
     const response = proxy(
-      request("http://localhost:3005/docs", { host: "localhost" }),
+      request("https://www.vellum.ai/docs", { cookie: "sessionid=abc" }),
     );
 
-    const cookie = vidSetCookie(response);
-    expect(cookie).toBeDefined();
-    expect(cookie).not.toContain("Domain=");
-    expect(cookie).not.toContain("Secure");
+    expect(setCookies(response)).toEqual([]);
+  });
+
+  test("a stored visitor ID is not logged", () => {
+    proxy(
+      request("https://www.vellum.ai/docs", { cookie: "vellum_vid=visitor-1" }),
+    );
+
+    expect(JSON.stringify(pageViewLogs())).not.toContain("visitor-1");
   });
 });
 
@@ -220,15 +203,21 @@ describe("docs proxy UTM/click-ID capture", () => {
     });
   });
 
-  test("click IDs are logged raw alongside inferred paid attribution", () => {
-    proxy(request("https://www.vellum.ai/docs?gclid=abc123"));
+  test("click IDs resolve to a source but are never logged", () => {
+    proxy(
+      request("https://www.vellum.ai/docs?gclid=abc123", {
+        referrer: "https://www.google.com/search?gclid=abc123",
+      }),
+    );
 
-    expect(pageViewLogs()[0]).toMatchObject({
+    const [entry] = pageViewLogs();
+    expect(entry).toMatchObject({
+      referrer: "https://www.google.com/search",
       utm_source: "google",
       utm_medium: "cpc",
       utm_resolution: "click_id",
-      gclid: "abc123",
     });
+    expect(JSON.stringify(entry)).not.toContain("abc123");
   });
 
   test("an empty click ID param does not infer paid attribution", () => {
@@ -237,13 +226,6 @@ describe("docs proxy UTM/click-ID capture", () => {
     const [entry] = pageViewLogs();
     expect(entry?.utm_resolution).toBeUndefined();
     expect(entry?.utm_source).toBeUndefined();
-    expect(entry?.gclid).toBeUndefined();
-  });
-
-  test("overlong click ID values are truncated to 512 chars", () => {
-    proxy(request(`https://www.vellum.ai/docs?gclid=${"x".repeat(600)}`));
-
-    expect(pageViewLogs()[0]?.gclid).toBe("x".repeat(512));
   });
 
   test("referrer-inferred attribution is logged with referrer resolution", () => {
@@ -307,22 +289,21 @@ describe("docs proxy UTM/click-ID capture", () => {
 });
 
 describe("docs proxy JSON log contract", () => {
-  // Key order copied from a platform page_view log line (the platform's
-  // emitPageViewLog in vellum-assistant-platform web/src/proxy.ts); the
-  // BigQuery sink + dbt stg_marketing_events__page_views parse this shape.
-  const PLATFORM_FIXTURE = {
+  // The BigQuery sink and dbt stg_marketing_events__requests parse this shape.
+  const PAGE_VIEW_FIXTURE = {
     source: "marketing",
     event: "page_view",
-    vid: "0d4f5be2-9c11-4e08-9f4e-3a9d1a3f6b7e",
+    vid: "",
     path: "/plugins/cognee",
     referrer: "https://t.co/Xc0y1brRmQ",
     timestamp: "2026-07-21T18:04:11.132Z",
+    is_bot: false,
     utm_source: "x",
     utm_medium: "social",
     utm_resolution: "referrer",
   };
 
-  test("attributed page_view lines match the platform key set and order", () => {
+  test("attributed page_view lines match the key set and order", () => {
     proxy(
       request("https://www.vellum.ai/docs", {
         referrer: "https://t.co/Xc0y1brRmQ",
@@ -330,7 +311,7 @@ describe("docs proxy JSON log contract", () => {
     );
 
     const [entry] = pageViewLogs();
-    expect(Object.keys(entry ?? {})).toEqual(Object.keys(PLATFORM_FIXTURE));
+    expect(Object.keys(entry ?? {})).toEqual(Object.keys(PAGE_VIEW_FIXTURE));
     expect(entry).toMatchObject({
       source: "marketing",
       event: "page_view",
@@ -342,7 +323,7 @@ describe("docs proxy JSON log contract", () => {
     expect(entry?.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
   });
 
-  test("direct-traffic lines carry only the six base keys", () => {
+  test("direct-traffic lines carry only the base keys", () => {
     proxy(request("https://www.vellum.ai/docs"));
 
     const [entry] = pageViewLogs();
@@ -353,6 +334,7 @@ describe("docs proxy JSON log contract", () => {
       "path",
       "referrer",
       "timestamp",
+      "is_bot",
     ]);
   });
 });
